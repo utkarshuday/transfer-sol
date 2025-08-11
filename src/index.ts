@@ -5,15 +5,21 @@ import {
   createSolanaRpcSubscriptions,
   createTransactionMessage,
   generateKeyPairSigner,
+  getCompiledTransactionMessageDecoder,
   getSignatureFromTransaction,
   lamports,
   pipe,
+  prependTransactionMessageInstruction,
   sendAndConfirmTransactionFactory,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
 } from '@solana/kit';
 import { getTransferSolInstruction } from '@solana-program/system';
+import {
+  estimateComputeUnitLimitFactory,
+  getSetComputeUnitLimitInstruction,
+} from '@solana-program/compute-budget';
 
 (async () => {
   const rpc = createSolanaRpc('http://localhost:8899');
@@ -45,11 +51,19 @@ import { getTransferSolInstruction } from '@solana-program/system';
 
   const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
 
-  const txMessage = pipe(
+  const txMessage = await pipe(
     createTransactionMessage({ version: 0 }),
     tx => setTransactionMessageFeePayerSigner(sender, tx),
     tx => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, tx),
-    tx => appendTransactionMessageInstructions([transferIx], tx)
+    tx => appendTransactionMessageInstructions([transferIx], tx),
+    async tx => {
+      const estimatedUnits = await estimateComputeUnitLimitFactory({ rpc })(tx);
+      console.log('Estimated Units:', estimatedUnits);
+      return prependTransactionMessageInstruction(
+        getSetComputeUnitLimitInstruction({ units: estimatedUnits }),
+        tx
+      );
+    }
   );
 
   const signedTransaction = await signTransactionMessageWithSigners(txMessage);
@@ -57,7 +71,20 @@ import { getTransferSolInstruction } from '@solana-program/system';
     signedTransaction,
     { commitment: 'confirmed' }
   );
+
+  const compiledTransactionMessage =
+    getCompiledTransactionMessageDecoder().decode(
+      signedTransaction.messageBytes
+    );
+
   const signature = getSignatureFromTransaction(signedTransaction);
+
+  const transaction = await rpc
+    .getTransaction(signature, {
+      encoding: 'json',
+      maxSupportedTransactionVersion: 0,
+    })
+    .send();
 
   const { value: postBalanceSender } = await rpc
     .getBalance(sender.address)
@@ -65,6 +92,9 @@ import { getTransferSolInstruction } from '@solana-program/system';
   const { value: postBalanceRecipient } = await rpc
     .getBalance(recipient.address)
     .send();
+
+  console.log('Compiled Transaction Message: ');
+  console.log(JSON.stringify(compiledTransactionMessage, null, 2));
 
   console.log(
     `Sender prebalance: ${
@@ -89,4 +119,5 @@ import { getTransferSolInstruction } from '@solana-program/system';
   );
 
   console.log(`Transaction signature: ${signature}`);
+  console.log('Transaction Details', transaction);
 })();
